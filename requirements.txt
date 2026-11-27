@@ -1,0 +1,29 @@
+# MT5 Live Price Stream API — pinned requirements
+# Generated for Python 3.13.12 / Windows
+# Install: pip install -r requirements.txt
+
+# --- Core framework ---
+fastapi==0.139.1
+starlette==1.3.1
+uvicorn==0.51.0
+
+# --- Data validation ---
+pydantic==2.13.4
+pydantic-settings==2.14.2
+pydantic-core==2.46.4
+
+# --- Async HTTP & WebSocket ---
+websockets==15.0.1
+httpx==0.28.1
+anyio==4.14.2
+
+# --- MT5 (Windows only) ---
+MetaTrader5==5.0.6090
+
+# --- ASGI server extras (already pulled by uvicorn[standard]) ---
+# h11, httptools, python-dotenv, uvloop (not on Windows), watchfiles, websockets
+
+# --- Dev / testing ---
+pytest==9.1.1
+pytest-asyncio==1.4.0
+pytest-cov==7.1.0

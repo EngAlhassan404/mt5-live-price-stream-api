@@ -1,0 +1,183 @@
+"""Async poller for the MT5 Live Price Stream API.
+
+Implements a background task that fetches tick data every ``settings.refresh_interval_seconds``
+using :class:`~mt5_stream.mt5_client.MT5Client`. The poller maintains an in‑memory cache of the
+latest ``TickQuote`` per symbol and provides a simple pub‑sub hub where each subscriber gets
+its own ``asyncio.Queue`` of updates only for the symbols it requested.
+
+The public interface matches the contract described in ``docs/ARCHITECTURE.md`` and is used
+by the FastAPI ``app`` lifecycle hooks.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections import defaultdict
+from typing import Dict, List, Set
+
+from .config import settings
+from .mt5_client import mt5_client
+from .models import TickQuote
+from .symbols import SymbolRegistry
+
+log = logging.getLogger(__name__)
+
+
+class Poller:
+    """Singleton poller that runs a periodic fetch loop.
+
+    Usage pattern:
+    ```
+    poller = Poller()
+    await poller.start()
+    subscriber_id = await poller.subscribe(["EURUSD", "XAUUSD"])
+    queue = poller.get_queue(subscriber_id)
+    # consumer reads from ``queue``
+    await poller.unsubscribe(subscriber_id)
+    await poller.stop()
+    ```
+    """
+
+    _instance: "Poller | None" = None
+
+    def __new__(cls) -> "Poller":
+        if cls._instance is None:
+            cls._instance = super().__new__(cls)
+        return cls._instance
+
+    def __init__(self) -> None:
+        # Guard against repeated __init__ calls due to singleton pattern.
+        if getattr(self, "_initialized", False):
+            return
+        self._initialized = True
+        self._task: asyncio.Task | None = None
+        self._running = asyncio.Event()
+        # latest tick per canonical symbol
+        self._cache: Dict[str, TickQuote] = {}
+        # subscriber_id -> set of canonical symbols they're interested in
+        self._subscriptions: Dict[int, Set[str]] = {}
+        # subscriber_id -> asyncio.Queue of TickQuote objects
+        self._queues: Dict[int, asyncio.Queue[TickQuote]] = {}
+        self._next_sub_id = 1
+
+    # ---------------------------------------------------------------------
+    # Lifecycle management
+    # ---------------------------------------------------------------------
+    async def start(self) -> None:
+        """Start the background polling loop.
+
+        The method is idempotent – calling it multiple times has no effect.
+        """
+        if self._task and not self._task.done():
+            return
+        self._running.set()
+        self._task = asyncio.create_task(self._run_loop(), name="mt5-poller")
+        log.info("Poller started with interval %s seconds", settings.refresh_interval_seconds)
+
+    async def stop(self) -> None:
+        """Signal the loop to stop and wait for it to finish."""
+        self._running.clear()
+        if self._task:
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+            self._task = None
+        log.info("Poller stopped")
+
+    # ---------------------------------------------------------------------
+    # Subscription API
+    # ---------------------------------------------------------------------
+    async def subscribe(self, symbols: List[str]) -> int:
+        """Register a new subscriber for *symbols* and return a unique subscriber ID.
+
+        ``symbols`` may contain any user‑provided strings; they are resolved via
+        :meth:`SymbolRegistry.resolve`. The subscriber will receive ``TickQuote`` objects
+        only for the canonical symbols returned.
+        """
+        sub_id = self._next_sub_id
+        self._next_sub_id += 1
+        resolved = {SymbolRegistry.resolve(s).canonical_symbol for s in symbols}
+        self._subscriptions[sub_id] = resolved
+        self._queues[sub_id] = asyncio.Queue(maxsize=100)
+        log.debug("Subscriber %s added for symbols %s", sub_id, resolved)
+        return sub_id
+
+    async def unsubscribe(self, subscriber_id: int) -> None:
+        """Remove a subscriber and discard its queue."""
+        self._subscriptions.pop(subscriber_id, None)
+        q = self._queues.pop(subscriber_id, None)
+        if q:
+            # Drain the queue to let awaiting consumers finish.
+            while not q.empty():
+                q.get_nowait()
+        log.debug("Subscriber %s removed", subscriber_id)
+
+    def get_queue(self, subscriber_id: int) -> asyncio.Queue[TickQuote]:
+        """Return the ``asyncio.Queue`` associated with *subscriber_id*.
+
+        The caller is responsible for awaiting ``queue.get()``.
+        """
+        return self._queues[subscriber_id]
+
+    # ---------------------------------------------------------------------
+    # Cache access helpers
+    # ---------------------------------------------------------------------
+    def get_latest(self, symbol: str) -> TickQuote | None:
+        """Return the most recent cached ``TickQuote`` for *symbol* (canonical).
+
+        Returns ``None`` if the symbol has never been fetched.
+        """
+        key = SymbolRegistry.resolve(symbol).canonical_symbol
+        return self._cache.get(key)
+
+    def get_batch(self, symbols: List[str]) -> List[TickQuote]:
+        """Return a list of the latest cached quotes for the provided *symbols*.
+
+        Missing symbols are omitted from the result.
+        """
+        result: List[TickQuote] = []
+        for s in symbols:
+            q = self.get_latest(s)
+            if q:
+                result.append(q)
+        return result
+
+    # ---------------------------------------------------------------------
+    # Internal polling loop
+    # ---------------------------------------------------------------------
+    async def _run_loop(self) -> None:
+        """Background task that fetches ticks and dispatches them to subscribers.
+
+        The loop respects ``settings.refresh_interval_seconds`` and continues until
+        ``self._running`` is cleared.
+        """
+        interval = settings.refresh_interval_seconds
+        default_syms = {SymbolRegistry.resolve(s).canonical_symbol for s in settings.default_symbols}
+        while self._running.is_set():
+            # Determine the union of default symbols and all subscribed symbols.
+            all_symbols = set(default_syms)
+            for subs in self._subscriptions.values():
+                all_symbols.update(subs)
+            # Fetch ticks one‑by‑one – MT5Client internally handles mock mode.
+            for sym in all_symbols:
+                try:
+                    tick = mt5_client.get_tick(sym)
+                    self._cache[sym] = tick
+                    # Push to each interested subscriber.
+                    for sub_id, sub_symbols in self._subscriptions.items():
+                        if sym in sub_symbols:
+                            try:
+                                self._queues[sub_id].put_nowait(tick)
+                            except asyncio.QueueFull:
+                                # Drop oldest entry to keep queue fresh.
+                                _ = self._queues[sub_id].get_nowait()
+                                self._queues[sub_id].put_nowait(tick)
+                except Exception as exc:  # pragma: no cover – defensive
+                    log.error("Failed to fetch tick for %s: %s", sym, exc)
+            await asyncio.sleep(interval)
+
+# Export a ready‑to‑use singleton for the FastAPI lifespan.
+poller = Poller()
