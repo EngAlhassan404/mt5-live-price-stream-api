@@ -12,7 +12,14 @@ Or directly with uvicorn:
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+from pathlib import Path
+
+_SRC_DIR = str(Path(__file__).resolve().parent / "src")
+if _SRC_DIR not in sys.path:
+    sys.path.insert(0, _SRC_DIR)
+os.environ.setdefault("PYTHONPATH", _SRC_DIR)
 
 
 def main() -> None:

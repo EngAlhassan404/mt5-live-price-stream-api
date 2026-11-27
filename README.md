@@ -65,6 +65,11 @@ API-MT5 -Price/
 ├── requirements.txt                    # قائمة المكتبات المطلوبة مع الإصدارات
 ├── run.py                              # نقطة التشغيل الرئيسية عبر uvicorn
 ├── README.md                           # التوثيق الرئيسي للمشروع (هذا الملف)
+├── scripts/
+│   └── Start_MT5_Stream.bat            # ملف تشغيل مباشر (MT5 + API + Chrome)
+├── reports/
+│   ├── .gitkeep                        # مجلد حفظ تقارير الجلسات الحية (JSON + Markdown)
+│   └── benchmark_1h_session.md         # عينة تقرير اختبار حي لمدة ساعة كاملة
 ├── docs/
 │   ├── MARKET_RESEARCH.md              # مقارنة معايير مزوّدي بيانات السوق الماليين
 │   ├── ARCHITECTURE.md                 # التصميم المعماري وعقود البيانات والواجهة
@@ -74,25 +79,28 @@ API-MT5 -Price/
 ├── src/
 │   └── mt5_stream/
 │       ├── __init__.py                 # تهيئة الحزمة وإصدارها
-│       ├── config.py                   # تحميل الإعدادات عبر pydantic-settings
+│       ├── config.py                   # تحميل الإعدادات عبر pydantic-settings وحفظ التعديلات الحية
 │       ├── models.py                   # نماذج Pydantic القياسية (TickQuote, SymbolInfo, ErrorEnvelope...)
 │       ├── symbols.py                  # سجل الرموز الافتراضية وتطبيع الأسماء والمرادفات
-│       ├── mt5_client.py               # محول الاتصال بـ MetaTrader 5 ووضع المحاكاة
+│       ├── mt5_client.py               # محول الاتصال بـ MetaTrader 5 وإعادة الاتصال التلقائي ووضع المحاكاة
 │       ├── poller.py                   # محرك السحب الدوري (5 ثوانٍ) ونظام البث pub-sub
+│       ├── telemetry.py                # مراقبة زمن الوصول (Latency) والانقطاعات وحفظ التقارير التلقائي
 │       └── api/
 │           ├── __init__.py
 │           ├── app.py                  # مصنع تطبيق FastAPI ودورة الحياة (lifespan) ومعالجات الأخطاء
 │           ├── auth.py                 # التحقق من مفاتيح API (X-API-Key / Bearer / ?api_key=)
 │           ├── exporters.py            # منسّقات التصدير (JSON / CSV / NDJSON)
 │           ├── routes_rest.py          # مسارات REST (/health, /v1/symbols, /v1/quotes, /v1/export)
-│           └── routes_stream.py        # مسارات البث المباشر (WS /v1/ws و GET /v1/stream/sse)
+│           ├── routes_stream.py        # مسارات البث المباشر (WS /v1/ws و GET /v1/stream/sse)
+│           └── routes_dashboard.py     # لوحة المراقبة الحية (/dashboard) والإعدادات (/v1/settings) والقياسات (/v1/telemetry)
 └── tests/
     ├── __init__.py
     ├── conftest.py                     # تجهيز بيئة الاختبار (MOCK_MT5=true)
     ├── test_symbols_and_models.py      # اختبارات الرموز والنماذج القياسية
     ├── test_poller.py                  # اختبارات محرك السحب وعزل المشتركين
     ├── test_api_rest_and_export.py     # اختبارات REST والتصدير والمصادقة
-    └── test_api_streaming.py           # اختبارات WebSocket و SSE
+    ├── test_api_streaming.py           # اختبارات WebSocket و SSE
+    └── test_dashboard_and_telemetry.py # اختبارات لوحة المراقبة والإعدادات والتقارير
 ```
 
 ---
@@ -123,6 +131,10 @@ API-MT5 -Price/
 | `GET` | `/v1/export?symbols=...&format=json\|csv\|ndjson` | تنزيل حزمة الأسعار كملف مرفق (`quotes_YYYYMMDD_HHMMSS.<ext>`) | حسب `API_KEYS` |
 | `WS` | `/v1/ws` | بث مباشر ثنائي الاتجاه مع إجراءات `subscribe`, `unsubscribe`, `set_symbols`, `ping` | حسب `API_KEYS` |
 | `GET` | `/v1/stream/sse?symbols=...` | بث مستمر عبر Server-Sent Events (`retry: 6000` + `event: tick` + `event: heartbeat`) | حسب `API_KEYS` |
+| `GET` | `/dashboard` | لوحة مراقبة حية بالعربية (الأسعار، متوسط البنج، الانقطاعات، الإعدادات، والتصدير) | عام |
+| `GET` | `/v1/telemetry` | إحصائيات الجلسة الحية (زمن الوصول، الانقطاعات، عدد التحديثات) | حسب `API_KEYS` |
+| `GET` / `PATCH` | `/v1/settings` | قراءة وتحديث الإعدادات الحية (فترة التحديث، الرموز، عتبة الانقطاع) | حسب `API_KEYS` |
+| `POST` | `/v1/reports/save` | حفظ تقرير الجلسة فوراً في `reports/` بصيغتي JSON و Markdown | حسب `API_KEYS` |
 
 كما يوفّر FastAPI توثيقاً تفاعلياً تلقائياً عند التشغيل عبر:
 - Swagger UI: `http://localhost:8000/docs`
@@ -186,14 +198,16 @@ python run.py --host 127.0.0.1 --port 8000 --reload
 
 ## الاختبارات
 
-يتضمن المستودع 12 اختباراً آلياً باستخدام `pytest` تغطي النماذج، وحلّ الرموز، ومحرك السحب، و REST، والتصدير، والمصادقة، و WebSocket، و SSE:
+يتضمن المستودع 13 اختباراً آلياً باستخدام `pytest` تغطي النماذج، وحلّ الرموز، ومحرك السحب، و REST، والتصدير، والمصادقة، و WebSocket، و SSE، ولوحة المراقبة والتقارير:
 
 ```powershell
 $env:MOCK_MT5="true"
 pytest
 ```
 
-النتيجة المسجلة: **`12 passed in 4.80s`**.
+النتيجة المسجلة: **`13 passed in 5.33s`**.
+
+كما تم تنفيذ اختبار تشغيل حي متصل مباشرةً بمنصة MetaTrader 5 لمدة ساعة كاملة (`3624.47 ثانية`) بمعدل تحديث 5 ثوانٍ، وحقق **719 دورة ناجحة من أصل 719 (نسبة نجاح 100%)** بإجمالي **7,190 تحديث سعر** وبمتوسط زمن وصول **`36.79 ms`** دون أي انقطاع أو حظر (التفاصيل في [reports/benchmark_1h_session.md](reports/benchmark_1h_session.md)).
 
 ---
 

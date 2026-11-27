@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections import defaultdict
 from typing import Dict, List, Set
 
@@ -20,6 +21,7 @@ from .config import settings
 from .mt5_client import mt5_client
 from .models import TickQuote
 from .symbols import SymbolRegistry
+from .telemetry import telemetry
 
 log = logging.getLogger(__name__)
 
@@ -85,6 +87,10 @@ class Poller:
             except asyncio.CancelledError:
                 pass
             self._task = None
+        try:
+            telemetry.save_report()
+        except Exception as exc:  # pragma: no cover
+            log.warning("Failed to save final session report: %s", exc)
         log.info("Poller stopped")
 
     # ---------------------------------------------------------------------
@@ -151,21 +157,29 @@ class Poller:
     async def _run_loop(self) -> None:
         """Background task that fetches ticks and dispatches them to subscribers.
 
-        The loop respects ``settings.refresh_interval_seconds`` and continues until
-        ``self._running`` is cleared.
+        The loop reads ``settings.refresh_interval_seconds`` and ``settings.default_symbols``
+        dynamically on each iteration so live settings updates take effect immediately.
         """
-        interval = settings.refresh_interval_seconds
-        default_syms = {SymbolRegistry.resolve(s).canonical_symbol for s in settings.default_symbols}
         while self._running.is_set():
+            poll_start = time.perf_counter()
+            interval = settings.refresh_interval_seconds
+            default_syms = {
+                SymbolRegistry.resolve(s).canonical_symbol for s in settings.default_symbols
+            }
             # Determine the union of default symbols and all subscribed symbols.
             all_symbols = set(default_syms)
             for subs in self._subscriptions.values():
                 all_symbols.update(subs)
-            # Fetch ticks one‑by‑one – MT5Client internally handles mock mode.
-            for sym in all_symbols:
+
+            fetched_ticks: List[TickQuote] = []
+            poll_errors: List[str] = []
+
+            # Fetch ticks one-by-one – MT5Client internally handles mock mode.
+            for sym in sorted(all_symbols):
                 try:
                     tick = mt5_client.get_tick(sym)
                     self._cache[sym] = tick
+                    fetched_ticks.append(tick)
                     # Push to each interested subscriber.
                     for sub_id, sub_symbols in self._subscriptions.items():
                         if sym in sub_symbols:
@@ -176,7 +190,19 @@ class Poller:
                                 _ = self._queues[sub_id].get_nowait()
                                 self._queues[sub_id].put_nowait(tick)
                 except Exception as exc:  # pragma: no cover – defensive
+                    msg = f"{sym}: {exc}"
+                    poll_errors.append(msg)
                     log.error("Failed to fetch tick for %s: %s", sym, exc)
+
+            duration_ms = (time.perf_counter() - poll_start) * 1000.0
+            telemetry.record_poll(
+                duration_ms=duration_ms,
+                mt5_connected=bool(getattr(mt5_client, "_connected", False)),
+                mock_mode=bool(getattr(mt5_client, "_mock", False)),
+                ticks=fetched_ticks,
+                errors=poll_errors,
+            )
+            telemetry.maybe_save_report()
             await asyncio.sleep(interval)
 
 # Export a ready‑to‑use singleton for the FastAPI lifespan.

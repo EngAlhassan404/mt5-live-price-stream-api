@@ -77,9 +77,8 @@ class MT5Client:
         self._connected = mt5.initialize(**init_kwargs)
         if not self._connected:
             print("[MT5Client] Failed to connect to MetaTrader5: ", mt5.last_error())
-            # Switch to mock mode automatically – guarantees the rest of the system works.
-            self._mock = True
-            self._rand = random.Random(42)
+            # Keep _mock=False when MetaTrader5 is installed and MOCK_MT5=false
+            # so telemetry logs real outages and auto-reconnects on the next poll.
         else:
             print("[MT5Client] Connected to MetaTrader5 terminal.")
 
@@ -88,6 +87,32 @@ class MT5Client:
             return
         if not self._connected:
             self._connect()
+        elif mt5 is not None and mt5.terminal_info() is None:
+            self._connected = False
+            self._connect()
+
+    def _resolve_mt5_symbol(self, symbol: str) -> str:
+        """Resolve a canonical symbol (e.g. WTI, EURUSD) to the broker's MT5 Market Watch name."""
+        if mt5.symbol_select(symbol, True):
+            return symbol
+        # Try known aliases for energy/metal
+        alias_candidates = {
+            "WTI": ["USOIL", "XTIUSD", "WTIUSD", "CL", "USOUSD"],
+            "BRENT": ["UKOIL", "XBRUSD", "BRN", "BRENTUSD"],
+            "XAUUSD": ["GOLD", "XAUUSDm", "XAUUSD.pro"],
+        }
+        for cand in alias_candidates.get(symbol.upper(), []):
+            if mt5.symbol_select(cand, True):
+                return cand
+        # Fallback: match any broker symbol starting with the canonical name (e.g. EURUSDm, EURUSD.pro)
+        all_syms = mt5.symbols_get() or []
+        upper = symbol.upper()
+        for s in all_syms:
+            name_u = s.name.upper()
+            if name_u == upper or (name_u.startswith(upper) and len(name_u) <= len(upper) + 5):
+                if mt5.symbol_select(s.name, True):
+                    return s.name
+        raise ValueError(f"Symbol '{symbol}' not available in MT5 terminal.")
 
     # ---------------------------------------------------------------------
     # Public API – fetching a single tick
@@ -101,17 +126,17 @@ class MT5Client:
         self._ensure_connection()
         if self._mock:
             return self._mock_tick(symbol)
-        # Ensure the symbol is available in the terminal.
-        if not mt5.symbol_select(symbol, True):
-            raise ValueError(f"Symbol '{symbol}' not available in MT5 terminal.")
-        tick = mt5.symbol_info_tick(symbol)
+        if not self._connected:
+            raise RuntimeError("MT5 terminal is not connected.")
+        broker_symbol = self._resolve_mt5_symbol(symbol)
+        tick = mt5.symbol_info_tick(broker_symbol)
         if tick is None:
-            raise RuntimeError(f"Failed to retrieve tick for symbol '{symbol}'.")
+            raise RuntimeError(f"Failed to retrieve tick for symbol '{broker_symbol}'.")
         # Resolve canonical info for asset classification and digit handling.
         info = SymbolRegistry.resolve(symbol)
         timestamp = _dt.datetime.fromtimestamp(tick.time, tz=_dt.timezone.utc)
         return TickQuote(
-            symbol=symbol,
+            symbol=broker_symbol,
             canonical_symbol=info.canonical_symbol,
             asset_class=info.asset_class,
             bid=tick.bid,

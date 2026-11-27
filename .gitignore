@@ -29,6 +29,11 @@ env/
 # Environment variables & secrets
 .env
 .env.local
+runtime_settings.json
+
+# Live session reports (keep .gitkeep and benchmark sample tracked)
+reports/latest_session_report.*
+reports/session_*.*
 
 # Testing & linting caches
 .pytest_cache/

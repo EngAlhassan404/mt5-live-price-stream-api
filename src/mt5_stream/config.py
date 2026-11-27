@@ -6,6 +6,7 @@ Uses Pydantic Settings (pydantic-settings) to read from environment variables or
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Annotated, Any, List, Optional
 
 from pydantic import Field, SecretStr, field_validator
@@ -88,6 +89,22 @@ class Settings(BaseSettings):
     port: int = Field(8000, description="Bind port for uvicorn.")
     log_level: str = Field("info", description="Logging level.")
 
+    # Telemetry & reporting settings
+    outage_threshold_seconds: float = Field(
+        15.0,
+        description="Gap in seconds beyond which a poll delay is logged as a stall/outage.",
+        ge=2.0,
+    )
+    report_save_interval_seconds: float = Field(
+        30.0,
+        description="How often (seconds) the live session report is flushed to disk.",
+        ge=5.0,
+    )
+    reports_dir: str = Field(
+        "reports",
+        description="Directory where live session JSON and Markdown reports are saved.",
+    )
+
     @field_validator("mt5_login", mode="before")
     @classmethod
     def _empty_login_to_none(cls, v: Any) -> Optional[int]:
@@ -129,5 +146,43 @@ class Settings(BaseSettings):
         return []
 
 
+RUNTIME_SETTINGS_FILE = Path("runtime_settings.json")
+
+
+def load_runtime_overrides(target: Settings) -> None:
+    """Apply persisted runtime overrides (if present) when not in mock test mode."""
+    if not RUNTIME_SETTINGS_FILE.exists():
+        return
+    try:
+        data = json.loads(RUNTIME_SETTINGS_FILE.read_text(encoding="utf-8"))
+        for key in (
+            "refresh_interval_seconds",
+            "heartbeat_interval_seconds",
+            "outage_threshold_seconds",
+            "report_save_interval_seconds",
+            "default_symbols",
+        ):
+            if key in data:
+                setattr(target, key, data[key])
+    except Exception:
+        pass
+
+
+def save_runtime_overrides(target: Settings) -> None:
+    """Persist mutable runtime settings to runtime_settings.json."""
+    payload = {
+        "refresh_interval_seconds": target.refresh_interval_seconds,
+        "heartbeat_interval_seconds": target.heartbeat_interval_seconds,
+        "outage_threshold_seconds": target.outage_threshold_seconds,
+        "report_save_interval_seconds": target.report_save_interval_seconds,
+        "default_symbols": list(target.default_symbols),
+    }
+    RUNTIME_SETTINGS_FILE.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+
 # Export a singleton Settings instance for the rest of the package.
 settings = Settings()
+load_runtime_overrides(settings)
