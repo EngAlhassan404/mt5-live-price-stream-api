@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
+from mt5_stream.config import Settings
 from mt5_stream.models import (
     AssetClass,
     BatchQuotesResponse,
     ErrorEnvelope,
     HeartbeatMessage,
     StreamSubscribeMessage,
-    SymbolInfo,
     TickQuote,
 )
+from mt5_stream.mt5_client import MT5Client
 from mt5_stream.symbols import SymbolRegistry
 
 
@@ -55,6 +57,41 @@ def test_symbol_normalization_suffix_and_custom():
     assert custom.symbol == "MY_CUSTOM_PAIR"
     assert custom.canonical_symbol == "MY_CUSTOM_PAIR"
     assert custom.asset_class == AssetClass.custom
+
+
+def test_symbol_resolution_supports_broker_suffix_variants():
+    for symbol in ("EURUSDm", "EURUSD.pro", "EURUSD_ecn", "XAUUSD.raw", "GOLD.a", "USOIL.cash"):
+        info = SymbolRegistry.resolve(symbol)
+        assert info.canonical_symbol in {"EURUSD", "XAUUSD", "WTI"}
+    assert SymbolRegistry.matches_broker_symbol("BTCUSD", "BTCUSDm")
+
+
+def test_mock_setting_trims_whitespace():
+    assert Settings(_env_file=None, mock_mt5="false ").mock_mt5 is False
+    assert Settings(_env_file=None, mock_mt5=" true ").mock_mt5 is True
+
+
+def test_mt5_symbol_resolution_uses_available_broker_symbols(monkeypatch):
+    class FakeMT5:
+        symbols = [
+            SimpleNamespace(name="EURUSD.pro"),
+            SimpleNamespace(name="EURUSDm"),
+            SimpleNamespace(name="BTCUSDm"),
+            SimpleNamespace(name="GBPUSD.raw"),
+        ]
+
+        @staticmethod
+        def symbol_select(name, _enable):
+            return name in {"EURUSDm", "BTCUSDm"}
+
+        @classmethod
+        def symbols_get(cls):
+            return cls.symbols
+
+    monkeypatch.setattr("mt5_stream.mt5_client.mt5", FakeMT5)
+    client = object.__new__(MT5Client)
+    assert client._resolve_mt5_symbol("EURUSD") == "EURUSDm"
+    assert client._resolve_mt5_symbol("BTCUSD") == "BTCUSDm"
 
 
 def test_list_defaults_contains_all_ten():

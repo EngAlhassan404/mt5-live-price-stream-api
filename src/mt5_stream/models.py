@@ -7,9 +7,9 @@ from __future__ import annotations
 
 import enum
 from datetime import datetime
-from typing import List, Optional, Literal
+from typing import List, Literal, Optional
 
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class AssetClass(str, enum.Enum):
@@ -50,7 +50,28 @@ class TickQuote(BaseModel):
     volume: Optional[int] = Field(None, description="Typical volume/tick size if available.")
     timestamp_utc: datetime = Field(..., description="Timestamp in ISO‑8601 UTC.")
     timestamp_ms: int = Field(..., description="Epoch milliseconds UTC integer.")
-    source: str = Field(..., description='"mt5" when from real MT5, "mock" when from mock driver.')
+    source: str = Field(
+        ...,
+        description='"mt5_realtime", "mt5_scheduled", or "mock" depending on the active feed.',
+    )
+
+
+class MT5TickIngest(BaseModel):
+    """Tick payload posted by the MT5 Expert Advisor in real-time mode."""
+
+    symbol: str = Field(..., min_length=1, max_length=64)
+    bid: float = Field(..., allow_inf_nan=False)
+    ask: float = Field(..., allow_inf_nan=False)
+    timestamp_ms: int = Field(..., ge=0, le=253402300799999)
+    digits: int = Field(..., ge=0, le=12)
+    volume: Optional[int] = Field(None, ge=0)
+
+    @field_validator("symbol")
+    @classmethod
+    def _trim_symbol(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("symbol cannot be blank")
+        return value.strip()
 
 
 class StreamSubscribeMessage(BaseModel):

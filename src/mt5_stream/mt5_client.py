@@ -19,7 +19,7 @@ except ImportError:  # pragma: no cover - allows mock mode without MT5 installed
     mt5 = None
 
 from .config import settings
-from .models import AssetClass, TickQuote
+from .models import TickQuote
 from .symbols import SymbolRegistry
 
 
@@ -46,7 +46,7 @@ class MT5Client:
         self._initialized = True
         self._connected = False
         self._mock = settings.mock_mt5
-        if not self._mock:
+        if settings.stream_mode == "scheduled" and not self._mock:
             self._connect()
         else:
             # Seed deterministic generator for reproducible mock data.
@@ -72,7 +72,9 @@ class MT5Client:
             init_kwargs["path"] = settings.mt5_path
         if settings.mt5_login is not None:
             init_kwargs["login"] = settings.mt5_login
-            init_kwargs["password"] = settings.mt5_password.get_secret_value() if settings.mt5_password else ""
+            init_kwargs["password"] = (
+                settings.mt5_password.get_secret_value() if settings.mt5_password else ""
+            )
             init_kwargs["server"] = settings.mt5_server or ""
         self._connected = mt5.initialize(**init_kwargs)
         if not self._connected:
@@ -93,25 +95,26 @@ class MT5Client:
 
     def _resolve_mt5_symbol(self, symbol: str) -> str:
         """Resolve a canonical symbol (e.g. WTI, EURUSD) to the broker's MT5 Market Watch name."""
-        if mt5.symbol_select(symbol, True):
-            return symbol
-        # Try known aliases for energy/metal
-        alias_candidates = {
-            "WTI": ["USOIL", "XTIUSD", "WTIUSD", "CL", "USOUSD"],
-            "BRENT": ["UKOIL", "XBRUSD", "BRN", "BRENTUSD"],
-            "XAUUSD": ["GOLD", "XAUUSDm", "XAUUSD.pro"],
-        }
-        for cand in alias_candidates.get(symbol.upper(), []):
-            if mt5.symbol_select(cand, True):
-                return cand
-        # Fallback: match any broker symbol starting with the canonical name (e.g. EURUSDm, EURUSD.pro)
-        all_syms = mt5.symbols_get() or []
-        upper = symbol.upper()
-        for s in all_syms:
-            name_u = s.name.upper()
-            if name_u == upper or (name_u.startswith(upper) and len(name_u) <= len(upper) + 5):
-                if mt5.symbol_select(s.name, True):
-                    return s.name
+        requested = symbol.strip().upper()
+        if mt5.symbol_select(requested, True):
+            return requested
+
+        all_symbols = mt5.symbols_get() or []
+        matching_symbols = [
+            item.name
+            for item in all_symbols
+            if SymbolRegistry.matches_broker_symbol(requested, item.name)
+        ]
+        matching_symbols.sort(
+            key=lambda name: (
+                len(SymbolRegistry._normalize(name.upper())),
+                name.upper(),
+            )
+        )
+        for candidate in matching_symbols:
+            if mt5.symbol_select(candidate, True):
+                return candidate
+
         raise ValueError(f"Symbol '{symbol}' not available in MT5 terminal.")
 
     # ---------------------------------------------------------------------
@@ -123,6 +126,8 @@ class MT5Client:
         In real mode the function queries ``mt5.symbol_info_tick`` and translates the
         fields. In mock mode a deterministic pseudo‑random price stream is generated.
         """
+        if settings.stream_mode != "scheduled":
+            raise RuntimeError("MT5Client polling is disabled in realtime stream mode.")
         self._ensure_connection()
         if self._mock:
             return self._mock_tick(symbol)
@@ -147,7 +152,7 @@ class MT5Client:
             volume=getattr(tick, "volume", None),
             timestamp_utc=timestamp,
             timestamp_ms=int(timestamp.timestamp() * 1000),
-            source="mt5",
+            source="mt5_scheduled",
         )
 
     # ---------------------------------------------------------------------

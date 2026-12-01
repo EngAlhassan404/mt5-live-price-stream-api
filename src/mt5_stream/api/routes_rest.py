@@ -21,6 +21,7 @@ from fastapi.responses import JSONResponse, Response
 
 from mt5_stream.api.auth import require_api_key
 from mt5_stream.api.exporters import build_export_response
+from mt5_stream.telemetry import telemetry
 
 router = APIRouter()
 
@@ -81,12 +82,16 @@ async def health(request: Request) -> JSONResponse:
     uptime = round(time.time() - _startup_time, 2)
 
     # MT5Client uses _connected attribute
-    mt5_connected = getattr(client, "_connected", False) and not getattr(client, "_mock", False)
+    if settings.stream_mode == "realtime":
+        mt5_connected = telemetry.get_snapshot()["mt5_connected"]
+    else:
+        mt5_connected = getattr(client, "_connected", False) and not getattr(client, "_mock", False)
 
     return JSONResponse({
         "status": "ok",
         "mt5_connected": mt5_connected,
         "mock_mode": settings.mock_mt5,
+        "stream_mode": settings.stream_mode,
         "refresh_interval_seconds": settings.refresh_interval_seconds,
         "active_subscribers": len(getattr(poller, "_subscriptions", {})),
         "uptime_seconds": uptime,
@@ -159,13 +164,18 @@ async def get_quotes(
     quotes = poller.get_batch(sym_list)
 
     now_ms = _now_ms()
-    source = "mock" if settings.mock_mt5 else "mt5"
+    source = (
+        "mock"
+        if settings.mock_mt5
+        else ("mt5_realtime" if settings.stream_mode == "realtime" else "mt5_scheduled")
+    )
 
     return JSONResponse({
         "quotes": [_serialize_tick(q) for q in quotes],
         "timestamp_utc": _now_utc(),
         "timestamp_ms": now_ms,
         "source": source,
+        "stream_mode": settings.stream_mode,
         "refresh_interval_seconds": settings.refresh_interval_seconds,
     })
 

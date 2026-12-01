@@ -115,22 +115,26 @@ class SymbolRegistry:
         """Resolve a user‑provided symbol string to a :class:`SymbolInfo`.
 
         Normalises case, strips whitespace, removes common separators (``/``, ``_``, ``-``),
-        checks aliases and known defaults, handles broker suffixes (e.g. ``EURUSD.pro``),
-        and falls back to a pass-through ``custom`` SymbolInfo for unknown symbols.
+        checks aliases and known defaults, handles broker suffixes (e.g. ``EURUSD.pro`` or
+        ``EURUSDm``), and falls back to a pass-through ``custom`` SymbolInfo for unknown symbols.
         """
         raw = user_input.strip().upper()
-        normalized = raw.replace("/", "").replace("_", "").replace("-", "")
+        normalized = cls._normalize(raw)
 
         # Direct canonical or alias match
         canonical = cls._aliases.get(normalized, normalized)
         if canonical in cls._default_symbols:
             return cls._default_symbols[canonical]
 
-        # Broker suffix handling – MT5 often appends a suffix after a dot, e.g. "EURUSD.pro".
-        if "." in raw:
-            base = raw.split(".", 1)[0].replace("/", "").replace("_", "").replace("-", "")
-            base_canonical = cls._aliases.get(base, base)
-            if base_canonical in cls._default_symbols:
+        # Match any suffix after a known symbol or alias, including glued suffixes such as "m".
+        known_names = sorted(
+            (*cls._default_symbols.keys(), *cls._aliases.keys()),
+            key=len,
+            reverse=True,
+        )
+        for known_name in known_names:
+            if normalized.startswith(known_name) and normalized != known_name:
+                base_canonical = cls._aliases.get(known_name, known_name)
                 default = cls._default_symbols[base_canonical]
                 return SymbolInfo(
                     symbol=raw,
@@ -148,3 +152,28 @@ class SymbolRegistry:
             description="Custom symbol supplied by client.",
             digits=5,
         )
+
+    @staticmethod
+    def _normalize(symbol: str) -> str:
+        return symbol.replace("/", "").replace("_", "").replace("-", "").replace(".", "")
+
+    @classmethod
+    def matches_broker_symbol(cls, requested_symbol: str, broker_symbol: str) -> bool:
+        """Check whether an available MT5 name represents the requested symbol."""
+        requested = requested_symbol.strip().upper()
+        broker = broker_symbol.strip().upper()
+        requested_info = cls.resolve(requested)
+        broker_info = cls.resolve(broker)
+        if requested_info.canonical_symbol == broker_info.canonical_symbol:
+            return True
+
+        # Unknown assets can still use broker suffixes; only match against actual MT5 names.
+        if requested_info.asset_class == AssetClass.custom:
+            requested_normalized = cls._normalize(requested)
+            broker_normalized = cls._normalize(broker)
+            return (
+                len(requested_normalized) >= 3
+                and len(broker_normalized) > len(requested_normalized)
+                and broker_normalized.startswith(requested_normalized)
+            )
+        return False

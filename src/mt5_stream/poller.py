@@ -14,12 +14,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections import defaultdict
 from typing import Dict, List, Set
 
 from .config import settings
-from .mt5_client import mt5_client
 from .models import TickQuote
+from .mt5_client import mt5_client
 from .symbols import SymbolRegistry
 from .telemetry import telemetry
 
@@ -55,6 +54,7 @@ class Poller:
         self._initialized = True
         self._task: asyncio.Task | None = None
         self._running = asyncio.Event()
+        self._configuration_changed = asyncio.Event()
         # latest tick per canonical symbol
         self._cache: Dict[str, TickQuote] = {}
         # subscriber_id -> set of canonical symbols they're interested in
@@ -73,9 +73,14 @@ class Poller:
         """
         if self._task and not self._task.done():
             return
+        self._configuration_changed = asyncio.Event()
         self._running.set()
         self._task = asyncio.create_task(self._run_loop(), name="mt5-poller")
-        log.info("Poller started with interval %s seconds", settings.refresh_interval_seconds)
+        log.info(
+            "Price feed started in %s mode (scheduled interval: %s seconds)",
+            settings.stream_mode,
+            settings.refresh_interval_seconds,
+        )
 
     async def stop(self) -> None:
         """Signal the loop to stop and wait for it to finish."""
@@ -151,16 +156,49 @@ class Poller:
                 result.append(q)
         return result
 
+    async def publish_tick(self, tick: TickQuote) -> bool:
+        """Cache and dispatch a pushed tick, rejecting older data for the same symbol."""
+        key = tick.canonical_symbol
+        previous = self._cache.get(key)
+        if previous is not None and tick.timestamp_ms < previous.timestamp_ms:
+            return False
+
+        self._cache[key] = tick
+        for subscriber_id, symbols in self._subscriptions.items():
+            if key not in symbols:
+                continue
+            queue = self._queues[subscriber_id]
+            if queue.full():
+                queue.get_nowait()
+            queue.put_nowait(tick)
+        return True
+
+    def notify_configuration_changed(self, *, clear_cache: bool = False) -> None:
+        """Wake the scheduler after live settings or feed-mode changes."""
+        if clear_cache:
+            self._cache.clear()
+            for queue in self._queues.values():
+                while not queue.empty():
+                    queue.get_nowait()
+        self._configuration_changed.set()
+
     # ---------------------------------------------------------------------
     # Internal polling loop
     # ---------------------------------------------------------------------
     async def _run_loop(self) -> None:
         """Background task that fetches ticks and dispatches them to subscribers.
 
-        The loop reads ``settings.refresh_interval_seconds`` and ``settings.default_symbols``
-        dynamically on each iteration so live settings updates take effect immediately.
+        Scheduled mode reads live settings each cycle. Realtime mode sleeps until a
+        configuration change because ticks arrive through the authenticated ingest API.
         """
         while self._running.is_set():
+            if settings.stream_mode != "scheduled":
+                self._configuration_changed.clear()
+                if settings.stream_mode == "scheduled":
+                    continue
+                await self._configuration_changed.wait()
+                continue
+
             poll_start = time.perf_counter()
             interval = settings.refresh_interval_seconds
             default_syms = {
@@ -203,7 +241,12 @@ class Poller:
                 errors=poll_errors,
             )
             telemetry.maybe_save_report()
-            await asyncio.sleep(interval)
+            try:
+                await asyncio.wait_for(self._configuration_changed.wait(), timeout=interval)
+            except asyncio.TimeoutError:
+                pass
+            finally:
+                self._configuration_changed.clear()
 
 # Export a ready‑to‑use singleton for the FastAPI lifespan.
 poller = Poller()

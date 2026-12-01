@@ -54,10 +54,10 @@ def get_settings():
 async def lifespan(app: FastAPI):
     """Manage startup and shutdown of Poller and MT5Client."""
     # All three are singletons — just instantiate (no-arg constructors)
-    from mt5_stream.symbols import SymbolRegistry
+    from mt5_stream.config import settings
     from mt5_stream.mt5_client import MT5Client
     from mt5_stream.poller import Poller
-    from mt5_stream.config import settings
+    from mt5_stream.symbols import SymbolRegistry
 
     client = MT5Client()
     poller = Poller()
@@ -106,13 +106,15 @@ def create_app() -> FastAPI:
     )
 
     # Routers
+    from mt5_stream.api.routes_dashboard import router as dashboard_router
+    from mt5_stream.api.routes_ingest import router as ingest_router
     from mt5_stream.api.routes_rest import router as rest_router
     from mt5_stream.api.routes_stream import router as stream_router
-    from mt5_stream.api.routes_dashboard import router as dashboard_router
 
     app.include_router(rest_router)
     app.include_router(stream_router)
     app.include_router(dashboard_router)
+    app.include_router(ingest_router)
 
     # ---------------------------------------------------------------------------
     # Error handlers
@@ -123,7 +125,13 @@ def create_app() -> FastAPI:
         detail = exc.detail
         if isinstance(detail, dict) and "error" in detail:
             return JSONResponse(status_code=exc.status_code, content=detail)
-        code_map = {401: "UNAUTHORIZED", 403: "FORBIDDEN", 404: "NOT_FOUND", 400: "BAD_REQUEST"}
+        code_map = {
+            400: "BAD_REQUEST",
+            401: "UNAUTHORIZED",
+            403: "FORBIDDEN",
+            404: "NOT_FOUND",
+            409: "CONFLICT",
+        }
         code = code_map.get(exc.status_code, "HTTP_ERROR")
         message = detail if isinstance(detail, str) else str(detail)
         return JSONResponse(

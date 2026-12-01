@@ -1,6 +1,6 @@
 # MT5 Live Price Stream API
 
-واجهة برمجة تطبيقات (API) قياسية ومفتوحة المصدر مبنية بـ **FastAPI** و **Python** لسحب أسعار الأصول المالية مباشرةً من منصة **MetaTrader 5 (MT5)** المثبّتة محلياً على نظام Windows بمعدل تحديث افتراضي كل **5 ثوانٍ** (قابل للتعديل)، وتقديمها كخدمة بث مستمر (`WebSocket` و `SSE`) ولقطات فورية (`REST`) وحزم بيانات قابلة للتصدير والاستيراد (`JSON` / `CSV` / `NDJSON`).
+واجهة برمجة تطبيقات (API) مبنية بـ **FastAPI** و **Python** تستقبل ticks من Expert Advisor داخل **MetaTrader 5 (MT5)** وتوزعها عبر `WebSocket` و`SSE` وREST. تدفق ticks هو الوضع الافتراضي؛ ويمكن اختيار الاستطلاع المجدول من لوحة العرض أو الإعدادات كمسار بديل.
 
 ---
 
@@ -8,7 +8,8 @@
 
 صُمّم هذا المشروع ليكون جسراً محلياً خفيفاً وموثوقاً بين منصة **MetaTrader 5** وتطبيقات المستخدم النهائي أو لوحات التحكم أو سكربتات التحليل:
 
-- **سحب دوري مضبوط (5 ثوانٍ افتراضياً):** يقوم محرك خلفي (`Poller`) بسحب أسعار العرض والطلب (`Bid` / `Ask`) من MT5 كل `5.0` ثوانٍ عبر متغير `REFRESH_INTERVAL_SECONDS`.
+- **تدفق ticks افتراضي:** يلتقط Expert Advisor أحداث MT5 ويرسل أحدث سعر عبر HTTP كل 50ms افتراضياً. يتطلب تركيب EA على مخطط كل أصل والسماح بعنوان API في إعدادات WebRequest في MT5.
+- **استطلاع مجدول اختياري:** يمكن التبديل من لوحة العرض إلى `scheduled`، حيث يستطلع Python MT5 وفق `REFRESH_INTERVAL_SECONDS` (5 ثوانٍ افتراضياً، والحد الأدنى 0.5).
 - **توحيد صيغة البيانات:** تُحوَّل جميع الأسعار إلى نموذج قياسي موحّد (`TickQuote`) مستلهم من معايير مزوّدي بيانات السوق الماليين (مثل Twelve Data و Finnhub و Polygon.io و TraderMade و MetaApi).
 - **تخصيص الاشتراكات لكل مستخدم:** يستطيع كل عميل متصل عبر `WebSocket` أو `SSE` تحديد قائمة الرموز التي يريد متابعتها فقط، وتعديلها لحظياً دون التأثير على بقية العملاء.
 - **حزم بيانات قابلة للتصدير والاستيراد:** يدعم مسار `/v1/export` تنزيل لقطة الأسعار بصيغ `JSON` و `CSV` و `NDJSON` مع ترويسة `Content-Disposition`.
@@ -17,7 +18,8 @@
 ### حدود النطاق الحالية (ما يقدمه المشروع فعلياً)
 - يقدّم المشروع **آخر لقطة سعرية (Tick Quote)** وتدفقاً مستمراً للتحديثات في الذاكرة (`in-memory cache & pub-sub`).
 - **لا يتضمن** قاعدة بيانات لتخزين السجل التاريخي للأسعار أو استخراج شموع `OHLCV` التاريخية في هذا الإصدار.
-- الاتصال الحقيقي بـ MetaTrader 5 يتطلب **نظام Windows** وتشغيل طرفية **MT5** محلياً (لأن حزمة `MetaTrader5` الرسمية تدعم Windows فقط).
+- الاستطلاع المجدول عبر حزمة Python الرسمية يتطلب Windows؛ أما تدفق EA فيتطلب MT5/Windows عند الناشر، ويمكنه إرسال ticks إلى API على عنوان شبكة يمكن الوصول إليه.
+- تدفق EA مدفوع بالأحداث وليس polling، لكن لا يمكن ضمان تأخير صفري؛ زمن الشبكة وتنفيذ `WebRequest` يؤثران على وصول كل tick.
 
 ---
 
@@ -39,12 +41,12 @@
 ## المعمارية وتدفق البيانات
 
 ```text
-MetaTrader 5 (Windows Local Terminal)  ── أو ──  Mock Driver (MOCK_MT5=true)
-                 │
-                 │  سحب كل 5 ثوانٍ (REFRESH_INTERVAL_SECONDS)
+MetaTrader 5 Expert Advisor (OnTick) ── HTTP POST ──► FastAPI Ingest
+                 │                                         │
+                 └── scheduled mode: Python MT5 polling ───┘
                  ▼
        Poller & In-Memory Cache (src/mt5_stream/poller.py)
-        │  يجمع: DEFAULT_SYMBOLS ∪ رموز المشتركين النشطين
+        │  يستقبل ticks الفورية أو نتائج الاستطلاع المجدول
         │  وينشئ قناة asyncio.Queue مستقلة لكل مشترك
         │
         ├──► REST Snapshot   : GET /v1/quotes , GET /v1/quotes/{symbol}
@@ -65,6 +67,8 @@ API-MT5 -Price/
 ├── requirements.txt                    # قائمة المكتبات المطلوبة مع الإصدارات
 ├── run.py                              # نقطة التشغيل الرئيسية عبر uvicorn
 ├── README.md                           # التوثيق الرئيسي للمشروع (هذا الملف)
+├── mt5_ea/
+│   └── MT5RealtimePublisher.mq5        # ناشر ticks الفوري من MT5 إلى API
 ├── scripts/
 │   └── Start_MT5_Stream.bat            # ملف تشغيل مباشر (MT5 + API + Chrome)
 ├── reports/
@@ -83,7 +87,7 @@ API-MT5 -Price/
 │       ├── models.py                   # نماذج Pydantic القياسية (TickQuote, SymbolInfo, ErrorEnvelope...)
 │       ├── symbols.py                  # سجل الرموز الافتراضية وتطبيع الأسماء والمرادفات
 │       ├── mt5_client.py               # محول الاتصال بـ MetaTrader 5 وإعادة الاتصال التلقائي ووضع المحاكاة
-│       ├── poller.py                   # محرك السحب الدوري (5 ثوانٍ) ونظام البث pub-sub
+│       ├── poller.py                   # إدارة الاستطلاع المجدول وذاكرة الأسعار وpub-sub
 │       ├── telemetry.py                # مراقبة زمن الوصول (Latency) والانقطاعات وحفظ التقارير التلقائي
 │       └── api/
 │           ├── __init__.py
@@ -92,6 +96,7 @@ API-MT5 -Price/
 │           ├── exporters.py            # منسّقات التصدير (JSON / CSV / NDJSON)
 │           ├── routes_rest.py          # مسارات REST (/health, /v1/symbols, /v1/quotes, /v1/export)
 │           ├── routes_stream.py        # مسارات البث المباشر (WS /v1/ws و GET /v1/stream/sse)
+│           ├── routes_ingest.py        # استقبال ticks ونبض EA في الوضع الفوري
 │           └── routes_dashboard.py     # لوحة المراقبة الحية (/dashboard) والإعدادات (/v1/settings) والقياسات (/v1/telemetry)
 └── tests/
     ├── __init__.py
@@ -100,7 +105,8 @@ API-MT5 -Price/
     ├── test_poller.py                  # اختبارات محرك السحب وعزل المشتركين
     ├── test_api_rest_and_export.py     # اختبارات REST والتصدير والمصادقة
     ├── test_api_streaming.py           # اختبارات WebSocket و SSE
-    └── test_dashboard_and_telemetry.py # اختبارات لوحة المراقبة والإعدادات والتقارير
+    ├── test_dashboard_and_telemetry.py # اختبارات لوحة المراقبة والإعدادات والتقارير
+    └── test_realtime_ingestion.py      # اختبارات استقبال ticks الفورية والتحويل بين الوضعين
 ```
 
 ---
@@ -119,7 +125,7 @@ API-MT5 -Price/
 - `volume`: حجم التداول / التيك إن توفر (`integer | null`).
 - `timestamp_utc`: التوقيت العالمي بصيغة ISO-8601 (`YYYY-MM-DDTHH:MM:SS.mmmZ`).
 - `timestamp_ms`: الطابع الزمني بالميلي ثانية (Unix Epoch UTC).
-- `source`: مصدر السعر (`"mt5"` من المنصة الحقيقية أو `"mock"` من المحاكي).
+- `source`: مصدر السعر (`"mt5_realtime"` أو `"mt5_scheduled"` أو `"mock"`).
 
 ### 2. نقاط النهاية (Endpoints)
 | البروتوكول | المسار | الوصف | المصادقة |
@@ -133,7 +139,9 @@ API-MT5 -Price/
 | `GET` | `/v1/stream/sse?symbols=...` | بث مستمر عبر Server-Sent Events (`retry: 6000` + `event: tick` + `event: heartbeat`) | حسب `API_KEYS` |
 | `GET` | `/dashboard` | لوحة مراقبة حية بالعربية (الأسعار، متوسط البنج، الانقطاعات، الإعدادات، والتصدير) | عام |
 | `GET` | `/v1/telemetry` | إحصائيات الجلسة الحية (زمن الوصول، الانقطاعات، عدد التحديثات) | حسب `API_KEYS` |
-| `GET` / `PATCH` | `/v1/settings` | قراءة وتحديث الإعدادات الحية (فترة التحديث، الرموز، عتبة الانقطاع) | حسب `API_KEYS` |
+| `GET` / `PATCH` | `/v1/settings` | قراءة وتحديث نوع التدفق وإعداداته الحية | حسب `API_KEYS` |
+| `POST` | `/v1/ingest/tick` | استقبال tick من EA في وضع `realtime` وتوزيعه للمشتركين | حسب `API_KEYS` |
+| `POST` | `/v1/ingest/heartbeat` | التحقق من استمرار اتصال EA عند هدوء السوق | حسب `API_KEYS` |
 | `POST` | `/v1/reports/save` | حفظ تقرير الجلسة فوراً في `reports/` بصيغتي JSON و Markdown | حسب `API_KEYS` |
 
 كما يوفّر FastAPI توثيقاً تفاعلياً تلقائياً عند التشغيل عبر:
@@ -151,13 +159,14 @@ API-MT5 -Price/
 ### 4. متغيرات البيئة (`.env`)
 | المتغير | القيمة الافتراضية | الوصف |
 |---|---|---|
-| `REFRESH_INTERVAL_SECONDS` | `5.0` | الفاصل الزمني (بالثواني) لسحب الأسعار وبثها |
+| `STREAM_MODE` | `realtime` | `realtime` لتدفق EA المدفوع بالأحداث أو `scheduled` للاستطلاع الدوري |
+| `REFRESH_INTERVAL_SECONDS` | `5.0` | فاصل الاستطلاع عند اختيار `STREAM_MODE=scheduled` فقط (أدنى قيمة `0.5`) |
 | `HEARTBEAT_INTERVAL_SECONDS` | `15.0` | الفاصل الزمني (بالثواني) لإرسال نبضات الاتصال (`heartbeat`) |
 | `API_KEYS` | *(فارغ)* | قائمة مفاتيح API الصالحة مفصولة بفاصلة |
-| `MOCK_MT5` | `false` | تعيين `true` لتشغيل المحاكي بدلاً من MT5 |
+| `MOCK_MT5` | `false` | تعيين `true` لمحاكاة الأسعار عند اختيار الوضع المجدول |
 | `MT5_PATH` | *(فارغ)* | مسار ملف `terminal64.exe` اختيارياً |
 | `MT5_LOGIN` / `MT5_PASSWORD` / `MT5_SERVER` | *(فارغ)* | بيانات الدخول البرمجي اختيارياً (أو استخدام الحساب المفتوح في MT5) |
-| `DEFAULT_SYMBOLS` | `EURUSD,GBPUSD,USDJPY,USDCHF,USDCAD,AUDUSD,NZDUSD,XAUUSD,WTI,BRENT` | الرموز الافتراضية التي تُسحب منذ بدء التشغيل |
+| `DEFAULT_SYMBOLS` | `EURUSD,GBPUSD,USDJPY,USDCHF,USDCAD,AUDUSD,NZDUSD,XAUUSD,WTI,BRENT` | الرموز الافتراضية في الاستطلاع المجدول |
 | `HOST` / `PORT` / `LOG_LEVEL` | `0.0.0.0` / `8000` / `info` | إعدادات خادم `uvicorn` |
 
 ---
@@ -198,7 +207,7 @@ python run.py --host 127.0.0.1 --port 8000 --reload
 
 ## الاختبارات
 
-يتضمن المستودع 13 اختباراً آلياً باستخدام `pytest` تغطي النماذج، وحلّ الرموز، ومحرك السحب، و REST، والتصدير، والمصادقة، و WebSocket، و SSE، ولوحة المراقبة والتقارير:
+يتضمن المستودع 18 اختباراً آلياً باستخدام `pytest` تغطي النماذج، وحلّ الرموز، ومحرك السحب، و REST، والتصدير، والمصادقة، و WebSocket، و SSE، واستقبال ticks وتبديل أنماط التدفق، ولوحة المراقبة والتقارير:
 
 ```powershell
 $env:MOCK_MT5="true"

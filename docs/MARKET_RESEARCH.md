@@ -75,7 +75,7 @@
   "volume": 12,
   "timestamp_utc": "2026-11-27T14:30:00.000Z",
   "timestamp_ms": 1795789800000,
-  "source": "mt5"
+  "source": "mt5_realtime"
 }
 ```
 
@@ -84,7 +84,7 @@
 - `asset_class`: `"forex" | "metal" | "energy" | "custom"`.
 - `mid`: `round((bid + ask) / 2, digits + 1)`.
 - `spread`: `round(ask - bid, digits)`.
-- `source`: `"mt5"` (live terminal) or `"mock"` (simulator fallback).
+- `source`: `"mt5_realtime"`, `"mt5_scheduled"`, or `"mock"` depending on the active feed.
 
 ### 3.2 Symbol Registry & Alias Contract
 
@@ -105,7 +105,7 @@
 | **REST** | `GET /v1/quotes?symbols=EURUSD,XAUUSD,WTI` | Batch latest snapshot (`BatchQuotesResponse`) |
 | **REST** | `GET /v1/quotes/{symbol}` | Single symbol latest `TickQuote` |
 | **Export** | `GET /v1/export?symbols=EURUSD,XAUUSD&format=csv\|json\|ndjson` | Downloadable/importable feed (`Content-Disposition` attachment or inline) |
-| **SSE** | `GET /v1/stream/sse?symbols=EURUSD,XAUUSD` | Continuous 5s Server-Sent Events stream (`event: tick`, `event: heartbeat`, `id: <ms>`) |
+| **SSE** | `GET /v1/stream/sse?symbols=EURUSD,XAUUSD` | Event-driven or scheduled Server-Sent Events stream (`event: tick`, `event: heartbeat`, `id: <ms>`) |
 | **WebSocket** | `WS /v1/stream/ws` | Bi-directional per-client dynamic subscription stream |
 
 ### 3.4 WebSocket JSON Message Contract

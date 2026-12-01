@@ -7,30 +7,19 @@
 
 ## 1. Overview
 
-The **MT5 Live Price Stream API** is a local FastAPI service that connects to a running MetaTrader 5 terminal on Windows, polls live tick data every 5 seconds (configurable), and distributes prices via REST snapshots, WebSocket streams, Server-Sent Events, and downloadable export formats (JSON, CSV, NDJSON).
+The **MT5 Live Price Stream API** defaults to event-driven tick delivery from an MT5 Expert Advisor. An optional scheduled mode polls the running terminal through the Windows MetaTrader5 Python package. Both mutually exclusive feeds use the same quote cache, REST snapshots, WebSocket/SSE streams, and export formats.
 
 ```
-MetaTrader 5 Terminal (Windows)
-         │
-         │  metatrader5 Python package (mt5_client.py)
-         ▼
-  ┌─────────────────┐    asyncio event loop
-  │   Poller        │◄──── background task (every REFRESH_INTERVAL_SECONDS)
-  │  (poller.py)    │───► in-memory latest-quote cache
-  └────────┬────────┘───► pub-sub queues (one per WebSocket/SSE client)
-           │
-   ┌───────▼────────────────────────────────────────┐
-   │                 FastAPI App                     │
-   │  ┌──────────┐  ┌──────────┐  ┌──────────────┐  │
-   │  │ REST     │  │ WebSocket│  │ SSE          │  │
-   │  │ Routes   │  │ /v1/ws   │  │ /v1/stream/  │  │
-   │  │ /v1/...  │  │          │  │   sse        │  │
-   │  └──────────┘  └──────────┘  └──────────────┘  │
-   │  ┌──────────┐  ┌──────────┐                     │
-   │  │ Export   │  │ Auth     │                     │
-   │  │ /v1/ex.. │  │ Middleware│                    │
-   │  └──────────┘  └──────────┘                     │
-   └────────────────────────────────────────────────┘
+MT5 Expert Advisor (OnTick) ── HTTP POST /v1/ingest/tick ─┐
+         │                                                 │
+         └── scheduled mode: mt5_client.py polling ────────┤
+                                                           ▼
+                                                   ┌─────────────────┐
+                                                   │   Poller        │
+                                                   │ cache + pub-sub │
+                                                   └────────┬────────┘
+                                                            │
+                                                   FastAPI REST/WS/SSE
 ```
 
 ---
@@ -82,7 +71,7 @@ class TickQuote(BaseModel):
     volume: int                  # Last tick volume
     timestamp_utc: str           # ISO-8601 UTC with Z, e.g. "2026-11-27T14:30:00.123Z"
     timestamp_ms: int            # Unix epoch milliseconds (int64)
-    source: Literal["mt5", "mock"]
+    source: Literal["mt5_realtime", "mt5_scheduled", "mock"]
 ```
 
 **Example JSON:**
@@ -99,7 +88,7 @@ class TickQuote(BaseModel):
   "volume": 12,
   "timestamp_utc": "2026-11-27T14:30:00.000Z",
   "timestamp_ms": 1795789800000,
-  "source": "mt5"
+  "source": "mt5_realtime"
 }
 ```
 
@@ -121,7 +110,7 @@ class BatchQuotesResponse(BaseModel):
     quotes: list[TickQuote]
     timestamp_utc: str           # Batch response timestamp
     timestamp_ms: int
-    source: Literal["mt5", "mock"]
+    source: Literal["mt5_realtime", "mt5_scheduled", "mock"]
     refresh_interval_seconds: float
 ```
 
@@ -190,7 +179,7 @@ class AssetClass(str, Enum):
 1. **Normalize input:** strip whitespace, uppercase, remove `/`, `_`, `-` separators.
 2. **Alias lookup:** check the alias table → return canonical symbol + asset class.
 3. **Passthrough:** if no alias match, treat as custom symbol with `asset_class="custom"`.
-4. **MT5 resolution:** try exact broker symbol; if not found, try common broker suffixes (`m`, `.r`, `.raw`, `.a`, `+`) against MT5 Market Watch.
+4. **MT5 resolution:** try the exact requested name; if it is unavailable, compare normalized canonical names with the symbols reported by MT5 Market Watch, including broker aliases and suffixes.
 5. **Return `SymbolInfo`** with resolved `mt5_symbol` and `available` flag.
 
 ### 4.3 `SymbolRegistry` Interface (for @mt5-dev)
@@ -204,14 +193,19 @@ class SymbolRegistry:
 
 ---
 
-## 5. Poller & Pub-Sub Architecture (`poller.py`)
+## 5. Feed Selection & Pub-Sub Architecture (`poller.py`)
 
 ### 5.1 Design
 
-- Single background `asyncio.Task` runs every `REFRESH_INTERVAL_SECONDS` (default `5.0`).
-- Fetches ticks for all currently subscribed symbols via `MT5Client`.
+- `STREAM_MODE=realtime` (default) accepts ticks pushed by the Expert Advisor and does not poll from Python.
+- `STREAM_MODE=scheduled` runs a background task and polls MT5 at `REFRESH_INTERVAL_SECONDS` (default `5.0`).
+- Only one feed mode is active at a time; switching modes clears stale quotes and wakes the scheduler.
 - Updates `_cache: dict[str, TickQuote]` (keyed by canonical symbol).
 - For each subscriber queue, pushes only the symbols the subscriber requested.
+
+The realtime EA captures each chart's `OnTick` event, flushes its latest quote on a short timer,
+and posts `POST /v1/ingest/heartbeat` while the market is idle. HTTP and network scheduling
+prevent a zero-latency guarantee; the feed is event-driven rather than Python interval-polled.
 
 ### 5.2 `Poller` Interface (for @mt5-dev)
 
@@ -301,7 +295,7 @@ No auth required. Always returns 200 (even if MT5 is disconnected).
   "quotes": [ { ...TickQuote... } ],
   "timestamp_utc": "2026-11-27T14:30:00.000Z",
   "timestamp_ms": 1795789800000,
-  "source": "mt5",
+  "source": "mt5_realtime",
   "refresh_interval_seconds": 5.0
 }
 ```
@@ -466,7 +460,8 @@ All configuration via environment variables (`.env` file or OS env). Pydantic-se
 
 | Variable | Type | Default | Description |
 |:---------|:-----|:--------|:------------|
-| `REFRESH_INTERVAL_SECONDS` | `float` | `5.0` | Poll interval in seconds |
+| `STREAM_MODE` | `str` | `realtime` | `realtime` for EA events, `scheduled` for Python polling |
+| `REFRESH_INTERVAL_SECONDS` | `float` | `5.0` | Poll interval, used only in scheduled mode |
 | `HEARTBEAT_INTERVAL_SECONDS` | `float` | `15.0` | WS/SSE heartbeat interval |
 | `API_KEYS` | `str` | `""` | Comma-separated valid API keys (empty = open) |
 | `MOCK_MT5` | `bool` | `false` | Use simulated prices instead of live MT5 |
