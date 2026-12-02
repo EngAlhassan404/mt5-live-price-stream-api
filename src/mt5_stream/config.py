@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
-from typing import Annotated, Any, List, Literal, Optional
+from typing import Annotated, Any, List, Optional
 
 from pydantic import Field, SecretStr, ValidationError, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -19,7 +19,6 @@ REFRESH_INTERVAL_SECONDS = 5.0
 HEARTBEAT_INTERVAL_SECONDS = 15.0
 OUTAGE_THRESHOLD_SECONDS = 15.0
 REPORT_SAVE_INTERVAL_SECONDS = 30.0
-STREAM_MODE: Literal["realtime", "scheduled"] = "realtime"
 DEFAULT_SYMBOLS = (
     "EURUSD",
     "GBPUSD",
@@ -57,15 +56,8 @@ class Settings(BaseSettings):
     # Refresh and heartbeat intervals (seconds)
     refresh_interval_seconds: float = Field(
         REFRESH_INTERVAL_SECONDS,
-        description="Polling interval in seconds when stream_mode is scheduled.",
+        description="Polling interval in seconds.",
         ge=0.5,
-    )
-    stream_mode: Literal["realtime", "scheduled"] = Field(
-        STREAM_MODE,
-        description=(
-            "realtime receives tick events pushed by the MT5 Expert Advisor; "
-            "scheduled polls MT5 at refresh_interval_seconds."
-        ),
     )
     heartbeat_interval_seconds: float = Field(
         HEARTBEAT_INTERVAL_SECONDS,
@@ -198,7 +190,6 @@ def load_runtime_overrides(target: Settings) -> None:
             raise ValueError("runtime settings must contain a JSON object")
         allowed_keys = (
             "refresh_interval_seconds",
-            "stream_mode",
             "heartbeat_interval_seconds",
             "outage_threshold_seconds",
             "report_save_interval_seconds",
@@ -218,7 +209,6 @@ def save_runtime_overrides(target: Settings) -> None:
     """Persist mutable runtime settings to runtime_settings.json."""
     payload = {
         "refresh_interval_seconds": target.refresh_interval_seconds,
-        "stream_mode": target.stream_mode,
         "heartbeat_interval_seconds": target.heartbeat_interval_seconds,
         "outage_threshold_seconds": target.outage_threshold_seconds,
         "report_save_interval_seconds": target.report_save_interval_seconds,

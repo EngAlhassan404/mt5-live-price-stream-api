@@ -75,7 +75,7 @@
   "volume": 12,
   "timestamp_utc": "2026-11-27T14:30:00.000Z",
   "timestamp_ms": 1795789800000,
-  "source": "mt5_realtime"
+  "source": "mt5_scheduled"
 }
 ```
 
@@ -84,7 +84,7 @@
 - `asset_class`: `"forex" | "metal" | "energy" | "custom"`.
 - `mid`: `round((bid + ask) / 2, digits + 1)`.
 - `spread`: `round(ask - bid, digits)`.
-- `source`: `"mt5_realtime"`, `"mt5_scheduled"`, or `"mock"` depending on the active feed.
+- `source`: `"mt5_scheduled"` or `"mock"` depending on the active feed.
 
 ### 3.2 Symbol Registry & Alias Contract
 

@@ -27,7 +27,7 @@ if errorlevel 1 (
 
 :: 2. Start Python FastAPI Server in a dedicated window
 echo [2/3] Starting Python MT5 Live Price Stream API (port 8000)...
-start "MT5 Live Price Stream API" cmd /k "cd /d "%PROJECT_DIR%" && set MOCK_MT5=false && set STREAM_MODE=realtime && python run.py --host 0.0.0.0 --port 8000"
+start "MT5 Live Price Stream API" cmd /k "cd /d "%PROJECT_DIR%" && set MOCK_MT5=false && python run.py --host 0.0.0.0 --port 8000"
 
 :: 3. Wait for API /health to respond
 echo [3/3] Waiting for API server to become ready...

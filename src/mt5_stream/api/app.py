@@ -107,14 +107,12 @@ def create_app() -> FastAPI:
 
     # Routers
     from mt5_stream.api.routes_dashboard import router as dashboard_router
-    from mt5_stream.api.routes_ingest import router as ingest_router
     from mt5_stream.api.routes_rest import router as rest_router
     from mt5_stream.api.routes_stream import router as stream_router
 
     app.include_router(rest_router)
     app.include_router(stream_router)
     app.include_router(dashboard_router)
-    app.include_router(ingest_router)
 
     # ---------------------------------------------------------------------------
     # Error handlers

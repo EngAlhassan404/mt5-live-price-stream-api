@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from typing import List, Literal, Optional
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from mt5_stream.api.auth import require_api_key
 from mt5_stream.config import save_runtime_overrides, settings
@@ -19,7 +19,8 @@ router = APIRouter(tags=["Dashboard & Telemetry"])
 class RuntimeSettingsUpdate(BaseModel):
     """Payload for updating live runtime settings."""
 
-    stream_mode: Optional[Literal["realtime", "scheduled"]] = None
+    model_config = ConfigDict(extra="forbid")
+
     refresh_interval_seconds: Optional[float] = Field(None, ge=0.5, le=3600.0)
     heartbeat_interval_seconds: Optional[float] = Field(None, ge=1.0, le=3600.0)
     outage_threshold_seconds: Optional[float] = Field(None, ge=2.0, le=3600.0)
@@ -43,7 +44,7 @@ async def get_runtime_settings() -> dict:
     """Return current runtime settings."""
     return {
         "refresh_interval_seconds": settings.refresh_interval_seconds,
-        "stream_mode": settings.stream_mode,
+        "stream_mode": "scheduled",
         "heartbeat_interval_seconds": settings.heartbeat_interval_seconds,
         "outage_threshold_seconds": settings.outage_threshold_seconds,
         "report_save_interval_seconds": settings.report_save_interval_seconds,
@@ -56,9 +57,6 @@ async def get_runtime_settings() -> dict:
 @router.patch("/v1/settings", dependencies=[Depends(require_api_key)])
 async def update_runtime_settings(payload: RuntimeSettingsUpdate, request: Request) -> dict:
     """Update mutable settings live and persist them to runtime_settings.json."""
-    previous_mode = settings.stream_mode
-    if payload.stream_mode is not None:
-        settings.stream_mode = payload.stream_mode
     if payload.refresh_interval_seconds is not None:
         settings.refresh_interval_seconds = payload.refresh_interval_seconds
     if payload.heartbeat_interval_seconds is not None:
@@ -76,9 +74,7 @@ async def update_runtime_settings(payload: RuntimeSettingsUpdate, request: Reque
             SymbolRegistry.resolve(s).canonical_symbol for s in cleaned
         ]
 
-    request.app.state.poller.notify_configuration_changed(
-        clear_cache=previous_mode != settings.stream_mode
-    )
+    request.app.state.poller.notify_configuration_changed()
     save_runtime_overrides(settings)
     return await get_runtime_settings()
 
@@ -262,10 +258,10 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
     <header>
       <div>
         <h1>لوحة مراقبة وبث أسعار MT5 المباشرة</h1>
-        <div class="subtitle"><span id="modeDescription">تدفق ticks فوري من MT5 عبر EA</span> • تقرير الجلسة يُحفظ تلقائياً في <code>reports/latest_session_report.md</code></div>
+        <div class="subtitle"><span id="modeDescription">استطلاع دوري من اتصال MT5 الحالي</span> • تقرير الجلسة يُحفظ تلقائياً في <code>reports/latest_session_report.md</code></div>
       </div>
       <div class="badges">
-        <span id="modeBadge" class="badge warn">تدفق ticks</span>
+        <span id="modeBadge" class="badge warn">استطلاع مجدول</span>
         <span id="mt5Badge" class="badge warn">جارٍ الفحص...</span>
         <span id="wsBadge" class="badge warn">WebSocket: جارٍ الاتصال...</span>
         <a class="btn" href="/docs" target="_blank">Swagger Docs</a>
@@ -333,15 +329,11 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
           <h2 class="card-title">اختيار التدفق وإعداداته</h2>
         </div>
         <div class="form-group">
-          <label for="cfgStreamMode">مصدر التحديث — يعمل نوع واحد فقط في كل مرة</label>
-          <select id="cfgStreamMode">
-            <option value="realtime">فوري: ticks من Expert Advisor داخل MT5</option>
-            <option value="scheduled">مجدول: استطلاع MT5 بالفاصل المحدد</option>
-          </select>
+          <label>مصدر الأسعار</label>
+          <div class="status-msg">استطلاع دوري من MT5 عبر اتصال Python الحالي، دون الحاجة إلى Expert Advisor.</div>
         </div>
-        <div id="modeHelp" class="status-msg"></div>
         <div class="form-group">
-          <label>فاصل الاستطلاع المجدول (ثانية) — لا يضبط تدفق ticks الفوري</label>
+          <label>فاصل تحديث الأسعار (ثانية)</label>
           <input type="number" id="cfgRefresh" step="0.1" min="0.5" value="5" />
         </div>
         <div class="form-group">
@@ -419,31 +411,22 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
       const res = await fetch("/v1/settings");
       if (!res.ok) return;
       const cfg = await res.json();
-      document.getElementById("cfgStreamMode").value = cfg.stream_mode;
       document.getElementById("cfgRefresh").value = cfg.refresh_interval_seconds;
       document.getElementById("cfgHeartbeat").value = cfg.heartbeat_interval_seconds;
       document.getElementById("cfgOutage").value = cfg.outage_threshold_seconds;
       document.getElementById("cfgReportSave").value = cfg.report_save_interval_seconds;
       document.getElementById("cfgSymbols").value = cfg.default_symbols.join(", ");
-      updateModeDisplay(cfg.stream_mode);
+      updatePollingDisplay();
       currentSymbols = cfg.default_symbols;
       connectWS();
       fetchInitialQuotes();
     }
 
-    function updateModeDisplay(mode) {
-      const realtime = mode === "realtime";
-      document.getElementById("cfgRefresh").disabled = realtime;
-      document.getElementById("modeDescription").textContent = realtime
-        ? "تدفق ticks فوري من MT5 عبر EA؛ يعتمد على اتصال MT5 والشبكة"
-        : `استطلاع مجدول كل ${document.getElementById("cfgRefresh").value} ثانية`;
-      document.getElementById("modeHelp").textContent = realtime
-        ? "فعّل EA على مخطط كل أصل، وأضف عنوان API إلى قائمة WebRequest المسموح بها في MT5."
-        : "يقوم الخادم بطلب آخر tick من MT5 دورياً؛ قد يزيد وقت الدورة مع زيادة عدد الرموز.";
-      document.getElementById("modeBadge").textContent = realtime ? "Ticks فوري" : "استطلاع مجدول";
-      document.getElementById("kpiFeedLabel").textContent = realtime
-        ? "إجمالي ticks المستلمة من MT5"
-        : "دورات الاستطلاع الناجحة / الإجمالي";
+    function updatePollingDisplay() {
+      document.getElementById("modeDescription").textContent =
+        `استطلاع دوري من اتصال MT5 كل ${document.getElementById("cfgRefresh").value} ثانية`;
+      document.getElementById("kpiFeedLabel").textContent =
+        "دورات الاستطلاع الناجحة / الإجمالي";
     }
 
     async function fetchInitialQuotes() {
@@ -462,7 +445,6 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
       const syms = document.getElementById("cfgSymbols").value
         .split(",").map(s => s.trim()).filter(Boolean);
       const body = {
-        stream_mode: document.getElementById("cfgStreamMode").value,
         refresh_interval_seconds: parseFloat(document.getElementById("cfgRefresh").value),
         heartbeat_interval_seconds: parseFloat(document.getElementById("cfgHeartbeat").value),
         outage_threshold_seconds: parseFloat(document.getElementById("cfgOutage").value),
@@ -477,7 +459,8 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
       if (res.ok) {
         const updated = await res.json();
         currentSymbols = updated.default_symbols;
-        updateModeDisplay(updated.stream_mode);
+        document.getElementById("cfgRefresh").value = updated.refresh_interval_seconds;
+        updatePollingDisplay();
         if (ws && ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ action: "set_symbols", symbols: currentSymbols }));
         }
@@ -578,22 +561,17 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
         mt5Badge.textContent = "وضع المحاكاة (MOCK_MT5)";
         mt5Badge.className = "badge warn";
       } else if (t.mt5_connected) {
-        mt5Badge.textContent = t.stream_mode === "realtime"
-          ? "MT5 EA: متصل"
-          : "MT5: متصل";
+        mt5Badge.textContent = "MT5: متصل";
         mt5Badge.className = "badge ok";
       } else {
-        mt5Badge.textContent = t.stream_mode === "realtime"
-          ? "MT5 EA: لا توجد نبضات اتصال"
-          : "MT5: منقطع!";
+        mt5Badge.textContent = "MT5: منقطع!";
         mt5Badge.className = "badge err";
       }
 
       document.getElementById("kpiAvgLat").textContent = `${t.latency_ms.avg} ms`;
       document.getElementById("kpiLastLat").textContent = `${t.latency_ms.last} (${t.latency_ms.min}/${t.latency_ms.max})`;
-      document.getElementById("kpiPolls").textContent = t.stream_mode === "realtime"
-        ? `${t.feed_metrics.realtime.ticks_received}`
-        : `${t.feed_metrics.scheduled.successful_polls} / ${t.feed_metrics.scheduled.poll_cycles}`;
+      document.getElementById("kpiPolls").textContent =
+        `${t.feed_metrics.scheduled.successful_polls} / ${t.feed_metrics.scheduled.poll_cycles}`;
       document.getElementById("kpiOutages").textContent = `${t.outages_count} / ${t.total_downtime_seconds}s`;
       document.getElementById("kpiUptime").textContent = formatDuration(t.uptime_seconds);
 
@@ -614,13 +592,8 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
     }
 
     loadSettings();
-    document.getElementById("cfgStreamMode").addEventListener("change", (event) => {
-      updateModeDisplay(event.target.value);
-    });
     document.getElementById("cfgRefresh").addEventListener("input", () => {
-      if (document.getElementById("cfgStreamMode").value === "scheduled") {
-        updateModeDisplay("scheduled");
-      }
+      updatePollingDisplay();
     });
     refreshTelemetry();
     setInterval(refreshTelemetry, 3000);

@@ -50,7 +50,6 @@ class SessionTelemetry:
         self.successful_polls: int = 0
         self.failed_polls: int = 0
         self.total_ticks_fetched: int = 0
-        self.total_ticks_received: int = 0
         self.total_errors: int = 0
 
         self.mt5_connected: bool = False
@@ -63,10 +62,6 @@ class SessionTelemetry:
         self._latency_samples: int = 0
         self.last_latency_ms: float = 0.0
         self.last_interval_sec: float = 0.0
-        self._last_tick_mono: Optional[float] = None
-        self._last_publisher_mono: Optional[float] = None
-        self.last_publisher_seen_utc: Optional[str] = None
-
         self.outages: List[Dict[str, Any]] = []
         self.current_outage: Optional[Dict[str, Any]] = None
         self.recent_errors: Deque[Dict[str, Any]] = deque(maxlen=50)
@@ -171,50 +166,6 @@ class SessionTelemetry:
         for err in errors:
             self.recent_errors.append({"timestamp_utc": now_iso, "message": err})
 
-    def record_realtime_tick(self, tick: TickQuote) -> None:
-        """Record one event-driven quote received from the MT5 Expert Advisor."""
-        now_mono = time.monotonic()
-        now_dt = _utc_now()
-        now_iso = _utc_iso(now_dt)
-        age_ms = max(0.0, (now_dt - tick.timestamp_utc).total_seconds() * 1000)
-
-        self.total_ticks_received += 1
-        self.total_ticks_fetched += 1
-        self.mt5_connected = True
-        self._last_publisher_mono = now_mono
-        self.last_publisher_seen_utc = now_iso
-        self.last_interval_sec = (
-            round(now_mono - self._last_tick_mono, 3)
-            if self._last_tick_mono is not None
-            else 0.0
-        )
-        self._last_tick_mono = now_mono
-
-        self.last_latency_ms = round(age_ms, 2)
-        self._sum_latency_ms += self.last_latency_ms
-        self._latency_samples += 1
-        if self._min_latency_ms is None or self.last_latency_ms < self._min_latency_ms:
-            self._min_latency_ms = self.last_latency_ms
-        if self._max_latency_ms is None or self.last_latency_ms > self._max_latency_ms:
-            self._max_latency_ms = self.last_latency_ms
-        self.latency_history.append(
-            {
-                "timestamp_utc": now_iso,
-                "latency_ms": self.last_latency_ms,
-                "interval_sec": self.last_interval_sec,
-                "ticks": 1,
-                "errors": 0,
-            }
-        )
-        self._record_symbol_tick(tick)
-
-    def record_publisher_heartbeat(self) -> None:
-        """Refresh publisher connectivity when the market has no new tick events."""
-        now_mono = time.monotonic()
-        self.mt5_connected = True
-        self._last_publisher_mono = now_mono
-        self.last_publisher_seen_utc = _utc_iso()
-
     def _record_symbol_tick(self, tick: TickQuote) -> None:
         entry = self.symbol_stats.setdefault(
             tick.canonical_symbol,
@@ -245,14 +196,7 @@ class SessionTelemetry:
             if self._latency_samples > 0
             else 0.0
         )
-        publisher_timeout = max(settings.heartbeat_interval_seconds * 2, 15.0)
-        publisher_connected = (
-            self._last_publisher_mono is not None
-            and time.monotonic() - self._last_publisher_mono <= publisher_timeout
-        )
-        mt5_connected = (
-            publisher_connected if settings.stream_mode == "realtime" else self.mt5_connected
-        )
+        mt5_connected = self.mt5_connected
         total_downtime = sum(o["duration_seconds"] for o in self.outages)
         active_outage = None
         if self.current_outage is not None:
@@ -273,17 +217,9 @@ class SessionTelemetry:
             "uptime_seconds": uptime,
             "mt5_connected": mt5_connected,
             "mock_mode": self.mock_mode,
-            "stream_mode": settings.stream_mode,
+            "stream_mode": "scheduled",
             "refresh_interval_seconds": settings.refresh_interval_seconds,
-            "total_ticks_received": self.total_ticks_received,
-            "last_publisher_seen_utc": self.last_publisher_seen_utc,
             "feed_metrics": {
-                "realtime": {
-                    "ticks_received": self.total_ticks_received,
-                    "publisher_connected": publisher_connected,
-                    "last_publisher_seen_utc": self.last_publisher_seen_utc,
-                    "latest_tick_age_ms": self.last_latency_ms,
-                },
                 "scheduled": {
                     "poll_cycles": self.total_polls,
                     "successful_polls": self.successful_polls,
@@ -371,7 +307,6 @@ class SessionTelemetry:
             f"| الدورات الناجحة (`successful_polls`) | {snap['successful_polls']} |",
             f"| الدورات الفاشلة (`failed_polls`) | {snap['failed_polls']} |",
             f"| إجمالي التيكات المسحوبة (`total_ticks_fetched`) | {snap['total_ticks_fetched']} |",
-            f"| التيكات المستلمة عبر التدفق الفوري (`total_ticks_received`) | {snap['total_ticks_received']} |",
             f"| متوسط زمن الوصول (`avg_latency_ms`) | {lat['avg']} ms |",
             f"| أقل زمن وصول (`min_latency_ms`) | {lat['min']} ms |",
             f"| أعلى زمن وصول (`max_latency_ms`) | {lat['max']} ms |",

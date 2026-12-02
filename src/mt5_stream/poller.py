@@ -77,8 +77,7 @@ class Poller:
         self._running.set()
         self._task = asyncio.create_task(self._run_loop(), name="mt5-poller")
         log.info(
-            "Price feed started in %s mode (scheduled interval: %s seconds)",
-            settings.stream_mode,
+            "Scheduled MT5 polling started (interval: %s seconds)",
             settings.refresh_interval_seconds,
         )
 
@@ -156,30 +155,8 @@ class Poller:
                 result.append(q)
         return result
 
-    async def publish_tick(self, tick: TickQuote) -> bool:
-        """Cache and dispatch a pushed tick, rejecting older data for the same symbol."""
-        key = tick.canonical_symbol
-        previous = self._cache.get(key)
-        if previous is not None and tick.timestamp_ms < previous.timestamp_ms:
-            return False
-
-        self._cache[key] = tick
-        for subscriber_id, symbols in self._subscriptions.items():
-            if key not in symbols:
-                continue
-            queue = self._queues[subscriber_id]
-            if queue.full():
-                queue.get_nowait()
-            queue.put_nowait(tick)
-        return True
-
-    def notify_configuration_changed(self, *, clear_cache: bool = False) -> None:
-        """Wake the scheduler after live settings or feed-mode changes."""
-        if clear_cache:
-            self._cache.clear()
-            for queue in self._queues.values():
-                while not queue.empty():
-                    queue.get_nowait()
+    def notify_configuration_changed(self) -> None:
+        """Wake the scheduler after live settings change."""
         self._configuration_changed.set()
 
     # ---------------------------------------------------------------------
@@ -188,17 +165,9 @@ class Poller:
     async def _run_loop(self) -> None:
         """Background task that fetches ticks and dispatches them to subscribers.
 
-        Scheduled mode reads live settings each cycle. Realtime mode sleeps until a
-        configuration change because ticks arrive through the authenticated ingest API.
+        The polling interval and symbol list are read live each cycle.
         """
         while self._running.is_set():
-            if settings.stream_mode != "scheduled":
-                self._configuration_changed.clear()
-                if settings.stream_mode == "scheduled":
-                    continue
-                await self._configuration_changed.wait()
-                continue
-
             poll_start = time.perf_counter()
             interval = settings.refresh_interval_seconds
             default_syms = {

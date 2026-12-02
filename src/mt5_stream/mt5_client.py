@@ -46,7 +46,7 @@ class MT5Client:
         self._initialized = True
         self._connected = False
         self._mock = settings.mock_mt5
-        if settings.stream_mode == "scheduled" and not self._mock:
+        if not self._mock:
             self._connect()
         else:
             # Seed deterministic generator for reproducible mock data.
@@ -126,8 +126,6 @@ class MT5Client:
         In real mode the function queries ``mt5.symbol_info_tick`` and translates the
         fields. In mock mode a deterministic pseudo‑random price stream is generated.
         """
-        if settings.stream_mode != "scheduled":
-            raise RuntimeError("MT5Client polling is disabled in realtime stream mode.")
         self._ensure_connection()
         if self._mock:
             return self._mock_tick(symbol)

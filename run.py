@@ -55,12 +55,8 @@ def main() -> None:
 
     print(f"Starting MT5 Live Price Stream API on http://{host}:{port}")
     print(f"  Mock mode:     {settings.mock_mt5}")
-    if settings.stream_mode == "realtime":
-        print("  Price feed:    MT5 tick push (attach the Expert Advisor to each chart)")
-        print(f"  Ingest URL:    http://{host}:{port}/v1/ingest/tick")
-    else:
-        print("  Price feed:    Scheduled MT5 polling")
-        print(f"  Poll interval: {settings.refresh_interval_seconds}s")
+    print("  Price feed:    Scheduled MT5 polling (no Expert Advisor required)")
+    print(f"  Poll interval: {settings.refresh_interval_seconds}s")
     print(f"  API Keys:      {'enabled' if has_keys else 'disabled (open)'}")
     print(f"  Docs:          http://{host}:{port}/docs")
 

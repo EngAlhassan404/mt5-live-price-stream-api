@@ -42,7 +42,6 @@ All REST error responses return a JSON object wrapped in `error`:
 | `400` | `INVALID_SYMBOLS` | `symbols` query parameter is empty or contains no valid symbols |
 | `400` | `INVALID_FORMAT` | Unsupported `format` or `asset_class`, or invalid WebSocket JSON/action |
 | `401` | `UNAUTHORIZED` | Missing or invalid API key |
-| `409` | `CONFLICT` | Ingestion is disabled in scheduled mode, or a stale tick was rejected |
 | `404` | `NO_DATA` / `NOT_FOUND` | Requested symbol has no cached tick or route does not exist |
 | `500` | `INTERNAL_ERROR` | Unexpected server error |
 
@@ -67,7 +66,7 @@ All REST error responses return a JSON object wrapped in `error`:
 | `volume` | `integer \| null` | Tick volume if available |
 | `timestamp_utc` | `string` | ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SS.mmmZ`) |
 | `timestamp_ms` | `integer` | Unix epoch milliseconds (UTC) |
-| `source` | `"mt5_realtime" \| "mt5_scheduled" \| "mock"` | Feed that produced the quote |
+| `source` | `"mt5_scheduled" \| "mock"` | Feed that produced the quote |
 
 ### `SymbolInfo`
 | Field | Type | Description |
@@ -83,29 +82,8 @@ All REST error responses return a JSON object wrapped in `error`:
 
 ## 4. REST Endpoints
 
-The active feed is selected by `stream_mode`: `realtime` (default) accepts ticks pushed by the
-MT5 Expert Advisor; `scheduled` polls MT5 from Python at `refresh_interval_seconds`. Only one
-feed runs at a time. Both modes use the same quote cache and downstream REST/WS/SSE contracts.
-
-### `POST /v1/ingest/tick`
-Authenticated endpoint used by `mt5_ea/MT5RealtimePublisher.mq5`. Available only in realtime
-mode. Returns `202 Accepted`, `409 Conflict` for scheduled mode or older-than-cache ticks, and
-`401 Unauthorized` when API key authentication is enabled but the key is missing or invalid.
-
-```json
-{
-  "symbol": "EURUSD.pro",
-  "bid": 1.08421,
-  "ask": 1.08435,
-  "timestamp_ms": 1795810320000,
-  "digits": 5,
-  "volume": 120
-}
-```
-
-### `POST /v1/ingest/heartbeat`
-Authenticated EA health signal. Available only in realtime mode; it lets `/health` and the
-dashboard distinguish a connected publisher from an idle market with no new ticks.
+The API polls the running MT5 terminal from Python at `refresh_interval_seconds` (5 seconds by
+default). It does not require an Expert Advisor, chart attachment, or MT5 WebRequest permission.
 
 ### `GET /health`
 Health check endpoint (no authentication required).
@@ -232,7 +210,7 @@ Each WebSocket connection is stateful and receives `tick` updates **only** for i
 
 ## 7. Server-Sent Events (`GET /v1/stream/sse`)
 
-Unidirectional HTTP stream (`text/event-stream`) emitting each available update for the requested symbols. In realtime mode updates follow EA ticks; in scheduled mode they follow completed polling cycles.
+Unidirectional HTTP stream (`text/event-stream`) emitting each available update for the requested symbols as polling cycles complete.
 
 **Query Parameters:**
 - `symbols` *(required)*: Comma-separated symbol names (e.g. `EURUSD,XAUUSD`)
