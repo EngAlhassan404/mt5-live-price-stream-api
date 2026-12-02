@@ -210,8 +210,12 @@ class Poller:
                 errors=poll_errors,
             )
             telemetry.maybe_save_report()
+            wait_timeout = max(0.0, interval - (time.perf_counter() - poll_start))
             try:
-                await asyncio.wait_for(self._configuration_changed.wait(), timeout=interval)
+                await asyncio.wait_for(
+                    self._configuration_changed.wait(),
+                    timeout=wait_timeout,
+                )
             except asyncio.TimeoutError:
                 pass
             finally:
